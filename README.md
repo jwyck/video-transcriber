@@ -26,6 +26,12 @@ Built for video editors who have drives full of interviews and need searchable t
 4. **Writes transcripts next to each clip:** a `.txt` file to read and a `.srt` file with timecodes you can import into Premiere or Resolve as captions.
 5. **Skips clips that already have transcripts**, so you can run it again on a folder as new footage comes in.
 
+## No-Terminal option (Mac)
+
+Download [`mac/Transcribe Videos.command`](mac/Transcribe%20Videos.command), drop it into a folder of footage and double-click it. It installs everything the first time, with no password and no Homebrew, then transcribes every video in that folder on your Mac's GPU. A `transcribe-log.txt` file is saved alongside the transcripts.
+
+If macOS says it can't verify the file, right-click it, choose **Open** and confirm once.
+
 ## Install (Mac)
 
 You need [Homebrew](https://brew.sh).

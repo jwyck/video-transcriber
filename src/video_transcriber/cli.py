@@ -142,6 +142,35 @@ def extract_audio(media: Path, dest: Path, track: int, channel: str) -> None:
         raise RuntimeError(f"ffmpeg failed: {res.stderr.strip()[-500:]}")
 
 
+def decode_audio_pyav(media: Path, track: int, channel: str):
+    """Decode one audio track to a 16 kHz mono float32 array with PyAV (no ffmpeg CLI needed)."""
+    import av
+    import numpy as np
+
+    with av.open(str(media)) as container:
+        streams = container.streams.audio
+        if len(streams) == 0:
+            raise NoAudio()
+        if track >= len(streams):
+            raise RuntimeError(f"asked for audio track {track} but file has {len(streams)}")
+        stream = streams[track]
+        stream.thread_type = "AUTO"
+        pick = {"left": 0, "right": 1}.get(channel)
+        resampler = av.AudioResampler(format="fltp" if pick is not None else "flt",
+                                      layout="stereo" if pick is not None else "mono", rate=16000)
+        chunks = []
+        for frame in container.decode(stream):
+            for out in resampler.resample(frame):
+                arr = out.to_ndarray()
+                chunks.append(arr[pick] if pick is not None else arr.reshape(-1))
+        for out in resampler.resample(None):
+            arr = out.to_ndarray()
+            chunks.append(arr[pick] if pick is not None else arr.reshape(-1))
+    if not chunks:
+        raise NoAudio()
+    return np.concatenate(chunks).astype(np.float32)
+
+
 # --------------------------------------------------------------------------- #
 # Whisper engines
 # --------------------------------------------------------------------------- #
@@ -193,13 +222,13 @@ class Transcriber:
     def describe(self) -> str:
         return f"{self.engine} / {self.model_name}"
 
-    def transcribe(self, audio: Path, language: str | None, prompt: str | None,
+    def transcribe(self, audio, language: str | None, prompt: str | None,
                    vad: bool) -> tuple[list[Segment], str | None]:
         if self.engine == "mlx":
             import mlx_whisper
             repo = MLX_MODELS.get(self.model_name, self.model_name)
             result = mlx_whisper.transcribe(
-                str(audio), path_or_hf_repo=repo, language=language,
+                audio if not isinstance(audio, Path) else str(audio), path_or_hf_repo=repo, language=language,
                 initial_prompt=prompt, condition_on_previous_text=False,
             )
             segs = [Segment(s["start"], s["end"], s["text"].strip()) for s in result["segments"]]
@@ -207,7 +236,7 @@ class Transcriber:
 
         self.load()
         seg_iter, info = self._model.transcribe(
-            str(audio), language=language, initial_prompt=prompt,
+            audio if not isinstance(audio, Path) else str(audio), language=language, initial_prompt=prompt,
             vad_filter=vad, beam_size=5, condition_on_previous_text=False,
         )
         segs = []
@@ -362,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
     model = args.model or ("turbo" if engine == "mlx" else "small")
     tr = Transcriber(engine, model, args.model_dir, args.threads)
     print(f"Engine: {tr.describe()}"
-          + ("" if have_ffmpeg else "  (ffmpeg not found: decoding with PyAV, --audio-track/--channel ignored)"))
+          + ("" if have_ffmpeg else "  (ffmpeg not found: decoding audio with PyAV)"))
 
     try:
         tr.load()
@@ -392,9 +421,11 @@ def main(argv: list[str] | None = None) -> int:
                         raise RuntimeError(f"asked for audio track {args.audio_track} but file has {n_audio}")
                     audio = Path(td) / "audio.wav"
                     extract_audio(m, audio, args.audio_track, args.channel)
+                    duration = probe_duration(audio)
                 else:
-                    audio = m
-                duration = probe_duration(audio)
+                    # No ffmpeg: decode with PyAV (installed with faster-whisper) into memory.
+                    audio = decode_audio_pyav(m, args.audio_track, args.channel)
+                    duration = audio.size / 16000
                 segs, lang = tr.transcribe(audio, args.language, args.prompt, not args.no_vad)
 
             meta = {
