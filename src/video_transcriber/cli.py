@@ -181,6 +181,15 @@ class Transcriber:
         self.model_dir = model_dir
         self.threads = threads
 
+    def load(self) -> None:
+        """Load (and on first use, download) the model before touching any files."""
+        if self.engine == "faster" and self._model is None:
+            from faster_whisper import WhisperModel
+            self._model = WhisperModel(
+                self.model_name, device="auto", compute_type="auto",
+                download_root=self.model_dir, cpu_threads=self.threads,
+            )
+
     def describe(self) -> str:
         return f"{self.engine} / {self.model_name}"
 
@@ -196,12 +205,7 @@ class Transcriber:
             segs = [Segment(s["start"], s["end"], s["text"].strip()) for s in result["segments"]]
             return segs, result.get("language")
 
-        from faster_whisper import WhisperModel
-        if self._model is None:
-            self._model = WhisperModel(
-                self.model_name, device="auto", compute_type="auto",
-                download_root=self.model_dir, cpu_threads=self.threads,
-            )
+        self.load()
         seg_iter, info = self._model.transcribe(
             str(audio), language=language, initial_prompt=prompt,
             vad_filter=vad, beam_size=5, condition_on_previous_text=False,
@@ -359,6 +363,15 @@ def main(argv: list[str] | None = None) -> int:
     tr = Transcriber(engine, model, args.model_dir, args.threads)
     print(f"Engine: {tr.describe()}"
           + ("" if have_ffmpeg else "  (ffmpeg not found: decoding with PyAV, --audio-track/--channel ignored)"))
+
+    try:
+        tr.load()
+    except Exception as e:
+        print(f"\nCouldn't load the Whisper model '{model}': {e}", file=sys.stderr)
+        print("The first run downloads the model from Hugging Face (huggingface.co). "
+              "Check your internet connection or firewall/proxy, or point --model-dir at a "
+              "folder that already has the model.", file=sys.stderr)
+        return 3
 
     ok, failed, no_audio = 0, [], 0
     t_all = time.time()
